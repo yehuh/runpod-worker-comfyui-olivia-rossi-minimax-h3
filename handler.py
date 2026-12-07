@@ -55,6 +55,16 @@ if os.environ.get("WEBSOCKET_TRACE", "false").lower() == "true":
 
 # Host where ComfyUI is running
 COMFY_HOST = "127.0.0.1:8188"
+
+# Older RunPod SDKs read the S3 credentials from RUNPOD_BUCKET_*; the handler has
+# always documented BUCKET_* (docs/configuration.md). Accept both names.
+for _alias, _name in (
+    ("BUCKET_ENDPOINT_URL", "RUNPOD_BUCKET_ENDPOINT_URL"),
+    ("BUCKET_ACCESS_KEY_ID", "RUNPOD_BUCKET_ACCESS_KEY_ID"),
+    ("BUCKET_SECRET_ACCESS_KEY", "RUNPOD_BUCKET_SECRET_ACCESS_KEY"),
+):
+    if _alias not in os.environ and _name in os.environ:
+        os.environ[_alias] = os.environ[_name]
 # Enforce a clean state after each job is done
 # see https://docs.runpod.io/docs/handler-additional-controls#refresh-worker
 REFRESH_WORKER = os.environ.get("REFRESH_WORKER", "false").lower() == "true"
@@ -68,7 +78,9 @@ REFRESH_WORKER = os.environ.get("REFRESH_WORKER", "false").lower() == "true"
 MODEL_LOADER_NODES = {
     "CheckpointLoaderSimple": ("checkpoints", ("ckpt_name",)),
     "LoraLoader": ("loras", ("lora_name",)),
+    "LoraLoaderModelOnly": ("loras", ("lora_name",)),
     "VAELoader": ("vae", ("vae_name",)),
+    "CLIPLoader": ("text_encoders", ("clip_name",)),
     "DualCLIPLoader": ("text_encoders", ("clip_name1", "clip_name2")),
     "TripleCLIPLoader": ("text_encoders", ("clip_name1", "clip_name2", "clip_name3")),
     "UNETLoader": ("diffusion_models", ("unet_name",)),
@@ -95,6 +107,14 @@ MODEL_LIST_PLACEHOLDER = "__list__"
 
 # Cap how many available files an error message lists before truncating
 MAX_LISTED_MODELS = 15
+
+# Where built-in API-format workflow templates are kept. The Dockerfile copies
+# bundled templates into ComfyUI's input dir; WORKFLOW_TEMPLATE_DIR adds a
+# directory (e.g. on a network volume) searched after it.
+COMFY_INPUT_DIR = os.environ.get("COMFY_INPUT_DIR", "/comfyui/input")
+WORKFLOW_TEMPLATE_DIR = os.environ.get("WORKFLOW_TEMPLATE_DIR", "")
+# Refuse to serve anything outside those dirs (path traversal guard).
+WORKFLOW_TEMPLATE_SUFFIX = ".json"
 
 # ---------------------------------------------------------------------------
 # Helper: quick reachability probe of ComfyUI HTTP endpoint (port 8188)
@@ -206,10 +226,16 @@ def validate_input(job_input):
         except json.JSONDecodeError:
             return None, "Invalid JSON format in input"
 
-    # Validate 'workflow' in input
+    # Validate 'workflow' in input. A request may instead name one of the
+    # bundled templates; the template is loaded later, once the job runs.
     workflow = job_input.get("workflow")
-    if workflow is None:
+    workflow_template = job_input.get("workflow_template")
+    if workflow is None and workflow_template is None:
         return None, "Missing 'workflow' parameter"
+    if workflow is not None and workflow_template is not None:
+        return None, "Provide either 'workflow' or 'workflow_template', not both"
+    if workflow_template is not None and not isinstance(workflow_template, str):
+        return None, "'workflow_template' must be a string file name"
 
     # Validate 'images' in input, if provided
     images = job_input.get("images")
@@ -228,9 +254,69 @@ def validate_input(job_input):
     # Return validated data and no error
     return {
         "workflow": workflow,
+        "workflow_template": workflow_template,
         "images": images,
         "comfy_org_api_key": comfy_org_api_key,
     }, None
+
+
+def _workflow_template_dirs():
+    """Directories that may serve workflow templates, in lookup order."""
+    dirs = [COMFY_INPUT_DIR]
+    if WORKFLOW_TEMPLATE_DIR:
+        dirs.append(WORKFLOW_TEMPLATE_DIR)
+    return dirs
+
+
+def _load_workflow_template(name):
+    """
+    Load an API-format workflow template by name.
+
+    Args:
+        name (str): Template file name, e.g. "minimax_h3_sulphur3_i2v.json".
+
+    Returns:
+        tuple: (error_message, workflow). error_message is None on success;
+               workflow is None on failure.
+    """
+    if not name or not name.endswith(WORKFLOW_TEMPLATE_SUFFIX):
+        return (
+            f"'workflow_template' must be a '{WORKFLOW_TEMPLATE_SUFFIX}' file name, "
+            f"got '{name}'",
+            None,
+        )
+    # Only a bare file name: no directories or traversal.
+    if os.path.basename(name) != name:
+        return (f"'workflow_template' must be a bare file name, got '{name}'", None)
+
+    searched = []
+    for directory in _workflow_template_dirs():
+        searched.append(directory)
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return None, json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            return (f"Could not read workflow template '{path}': {e}", None)
+
+    available = set()
+    for directory in searched:
+        try:
+            available.update(
+                f
+                for f in os.listdir(directory)
+                if f.endswith(WORKFLOW_TEMPLATE_SUFFIX) and f != name
+            )
+        except OSError:
+            continue
+    message = (
+        f"Workflow template '{name}' not found. Searched: {', '.join(searched)}"
+    )
+    if available:
+        message += f". Available templates: {_format_options(available)}"
+    return (message, None)
 
 
 def _get_comfyui_pid():
@@ -410,6 +496,151 @@ def upload_images(images):
     }
 
 
+# Video / audio outputs (SaveVideo, SaveAudio) are returned like images. The
+# file "type" reported in the API response tells the client what the bytes are.
+VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".mkv", ".gif")
+AUDIO_EXTENSIONS = (".flac", ".wav", ".mp3", ".m4a", ".ogg", ".opus")
+
+# Longest a generated video file may take to download from ComfyUI (a 15 s
+# 768p clip is tens of MB; this only guards against a hung server).
+VIDEO_FETCH_TIMEOUT_S = 600
+
+# Response keys (and internal output kinds) for generated files.
+OUTPUT_KEYS = ("images", "videos", "audio")
+
+# Used for S3 uploads of non-image outputs (upload_image() sets image/*).
+CONTENT_TYPES = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".gif": "image/gif",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/opus",
+}
+
+
+def _output_kind(filename):
+    """Classify an output file as an OUTPUT_KEYS group (by extension)."""
+    extension = os.path.splitext(filename or "")[1].lower()
+    if extension in VIDEO_EXTENSIONS:
+        return "videos"
+    if extension in AUDIO_EXTENSIONS:
+        return "audio"
+    return "images"
+
+
+def _upload_output_to_s3(job_id, filename, file_path):
+    """
+    Upload one output file to the configured S3 bucket and return a URL.
+
+    Images go through rp_upload.upload_image (kept for backward compatibility);
+    other files use the generic bucket upload with a matching content type.
+    """
+    if _output_kind(filename) == "images":
+        return rp_upload.upload_image(job_id, file_path)
+
+    extension = os.path.splitext(filename)[1].lower()
+    prefix = None
+    if job_id:
+        prefix = f"{time.strftime('%m-%y')}/{job_id}"
+    return rp_upload.upload_file_to_bucket(
+        filename,
+        file_path,
+        prefix=prefix,
+        extra_args={"ContentType": CONTENT_TYPES.get(extension, "application/octet-stream")},
+    )
+
+
+def _collect_output_file(job_id, output_type, node_id, entry, errors):
+    """
+    Fetch one generated file from ComfyUI and return it, S3-hosted or as base64.
+
+    Args:
+        job_id (str): The RunPod job id (S3 key prefix).
+        output_type (str): Response key for this output ("images", "videos" or
+            "audio").
+        node_id (str): The output node id, used in warnings.
+        entry (dict): ComfyUI file entry ({filename, subfolder, type, ...}).
+        errors (list): List that failures are appended to.
+
+    Returns:
+        dict: {"filename", "<kind>": "base64"|"s3_url", "data"} where <kind> is
+              the response key this file belongs under ("images", "videos" or
+              "audio"), or None if the file could not be fetched.
+    """
+    filename = entry.get("filename")
+    subfolder = entry.get("subfolder", "")
+    file_type = entry.get("type")
+
+    # skip temp files
+    if file_type == "temp":
+        print(f"worker-comfyui - Skipping {filename} because type is 'temp'")
+        return None
+
+    if not filename:
+        warn_msg = f"Skipping file in node {node_id} due to missing filename: {entry}"
+        print(f"worker-comfyui - {warn_msg}")
+        errors.append(warn_msg)
+        return None
+
+    is_video = _output_kind(filename) == "videos"
+    file_bytes = get_image_data(
+        filename,
+        subfolder,
+        file_type,
+        # The file's extra annotations (e.g. "frame_rate": 24 on video outputs)
+        # must travel to /view as query parameters, the way ComfyUI's UI links
+        # ask for them; the path keys themselves are already sent.
+        extra_params={
+            key: value
+            for key, value in entry.items()
+            if key not in ("filename", "subfolder", "type") and not isinstance(value, (dict, list))
+        },
+        timeout=VIDEO_FETCH_TIMEOUT_S if is_video else 60,
+    )
+    if not file_bytes:
+        errors.append(f"Failed to fetch data for {filename} from /view endpoint.")
+        return None
+
+    file_extension = os.path.splitext(filename)[1] or ".png"
+
+    if not os.environ.get("BUCKET_ENDPOINT_URL"):
+        try:
+            data = base64.b64encode(file_bytes).decode("utf-8")
+        except Exception as e:
+            errors.append(f"Error encoding {filename} to base64: {e}")
+            return None
+        print(f"worker-comfyui - Encoded {filename} as base64")
+        return {"filename": filename, output_type: "base64", "data": data}
+
+    temp_file_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=file_extension, delete=False) as temp_file:
+            temp_file.write(file_bytes)
+            temp_file_path = temp_file.name
+        print(f"worker-comfyui - Wrote file bytes to temporary file: {temp_file_path}")
+        print(f"worker-comfyui - Uploading {filename} to S3...")
+        url = _upload_output_to_s3(job_id, filename, temp_file_path)
+        print(f"worker-comfyui - Uploaded {filename} to S3: {url}")
+        return {"filename": filename, output_type: "s3_url", "data": url}
+    except Exception as e:
+        errors.append(f"Error uploading {filename} to S3: {e}")
+        return None
+    finally:
+        if temp_file_path and os.path.exists(temp_file_path):
+            try:
+                os.remove(temp_file_path)
+            except OSError as rm_err:
+                print(
+                    f"worker-comfyui - Error removing temp file {temp_file_path}: {rm_err}"
+                )
+
+
 def _fetch_object_info():
     """
     Fetch ComfyUI's /object_info (registered nodes and their input options).
@@ -424,6 +655,24 @@ def _fetch_object_info():
     except Exception as e:
         print(f"worker-comfyui - Warning: Could not fetch /object_info: {e}")
         return None
+
+
+def _parse_model_path_argument(spec):
+    """
+    Return the index of the file option list inside a loader's input spec.
+
+    Most loaders register their files first (``[["a.gguf", ...], {...}]``), but
+    some stock ComfyUI loaders take further option lists first — the GGUF
+    ``UnetLoaderGGUF`` registers ``[dequant_dtype_options, patch_dtype_options,
+    [files]]`` for its ``unet_name``. Returns the index (from the end) of the
+    right-most option list, or None when the spec has none.
+    """
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return None
+    for index in range(len(spec) - 1, -1, -1):
+        if isinstance(spec[index], list):
+            return index - len(spec)  # relative to the end of the spec
+    return None
 
 
 def _loader_field_options(object_info, class_type, field):
@@ -442,13 +691,12 @@ def _loader_field_options(object_info, class_type, field):
         if not isinstance(section_inputs, dict):
             continue
         spec = section_inputs.get(field)
-        # Option-list inputs look like [["file_a", "file_b"], {...}]
-        if (
-            isinstance(spec, (list, tuple))
-            and len(spec) > 0
-            and isinstance(spec[0], list)
-        ):
-            return spec[0]
+        file_index = _parse_model_path_argument(spec)
+        if file_index is None:
+            continue
+        # Option-list inputs look like [["file_a", "file_b"], {...}], or end
+        # with the file list after further option args (see the helper above).
+        return spec[file_index]
     return None
 
 
@@ -634,7 +882,10 @@ def validate_workflow_models(workflow):
     message += "\n".join(f"• {problem}" for problem in problems)
     message += (
         "\n\nUpload the missing file(s) to the matching directory on your "
-        "network volume, or update the workflow to use one of the available files."
+        "network volume, or update the workflow to use one of the available files. "
+        "Models baked into the Docker image live under /comfyui/models/; to change "
+        "which models an image ships with, rebuild it with different MODEL_TYPE / "
+        "weight arguments (see docs/minimax-h3.md for an example)."
     )
     return message
 
@@ -770,14 +1021,18 @@ def get_history(prompt_id):
     return response.json()
 
 
-def get_image_data(filename, subfolder, image_type):
+def get_image_data(filename, subfolder, image_type, extra_params=None, timeout=60):
     """
-    Fetch image bytes from the ComfyUI /view endpoint.
+    Fetch image/video bytes from the ComfyUI /view endpoint.
 
     Args:
         filename (str): The filename of the image.
         subfolder (str): The subfolder where the image is stored.
         image_type (str): The type of the image (e.g., 'output').
+        extra_params (dict): Further query parameters (video outputs carry e.g.
+            'channel': 'rgb' in the filename).
+        timeout (int): Request timeout in seconds. Generated videos can be
+            hundreds of MB, so they need a longer timeout than images.
 
     Returns:
         bytes: The raw image data, or None if an error occurs.
@@ -786,10 +1041,12 @@ def get_image_data(filename, subfolder, image_type):
         f"worker-comfyui - Fetching image data: type={image_type}, subfolder={subfolder}, filename={filename}"
     )
     data = {"filename": filename, "subfolder": subfolder, "type": image_type}
+    if extra_params:
+        data.update({k: v for k, v in extra_params.items() if v is not None})
     url_values = urllib.parse.urlencode(data)
     try:
         # Use requests for consistency and timeout
-        response = requests.get(f"http://{COMFY_HOST}/view?{url_values}", timeout=60)
+        response = requests.get(f"http://{COMFY_HOST}/view?{url_values}", timeout=timeout)
         response.raise_for_status()
         print(f"worker-comfyui - Successfully fetched image data for {filename}")
         return response.content
@@ -831,8 +1088,18 @@ def handler(job):
         return {"error": error_message}
 
     # Extract validated data
-    workflow = validated_data["workflow"]
     input_images = validated_data.get("images")
+
+    # A request may name a workflow template instead of sending the graph (the
+    # Minimax H3 image ships its i2v workflow that way). ComfyUI's input dir is
+    # where the Dockerfile puts it; it does not need ComfyUI to be up.
+    workflow = validated_data.get("workflow")
+    if workflow is None:
+        template_name = validated_data["workflow_template"]
+        load_error, workflow = _load_workflow_template(template_name)
+        if load_error:
+            return {"error": load_error}
+        print(f"worker-comfyui - Using workflow template '{template_name}'")
 
     # Make sure that the ComfyUI HTTP API is available before proceeding
     if not check_server(
@@ -995,100 +1262,40 @@ def handler(job):
                 errors.append(warning_msg)
 
         print(f"worker-comfyui - Processing {len(outputs)} output nodes...")
+        # ComfyUI reports saved files in the "images" list for every output
+        # node — SaveImage, SaveVideo (plus "animated"/"skipped") and SaveAudio
+        # alike — so the file extension is what tells the kinds apart.
         for node_id, node_output in outputs.items():
-            if "images" in node_output:
+            for list_key, entries in node_output.items():
+                if not isinstance(entries, list) or not entries:
+                    continue
+                if not all(
+                    isinstance(entry, dict) and "filename" in entry
+                    for entry in entries
+                ):
+                    continue
                 print(
-                    f"worker-comfyui - Node {node_id} contains {len(node_output['images'])} image(s)"
+                    f"worker-comfyui - Node {node_id} contains {len(entries)} {list_key}(s)"
                 )
-                for image_info in node_output["images"]:
-                    filename = image_info.get("filename")
-                    subfolder = image_info.get("subfolder", "")
-                    img_type = image_info.get("type")
+                for entry in entries:
+                    output_type = _output_kind(entry.get("filename"))
+                    collected = _collect_output_file(
+                        job_id, output_type, node_id, entry, errors
+                    )
+                    if collected:
+                        output_data.append(collected)
 
-                    # skip temp images
-                    if img_type == "temp":
-                        print(
-                            f"worker-comfyui - Skipping image {filename} because type is 'temp'"
-                        )
-                        continue
-
-                    if not filename:
-                        warn_msg = f"Skipping image in node {node_id} due to missing filename: {image_info}"
-                        print(f"worker-comfyui - {warn_msg}")
-                        errors.append(warn_msg)
-                        continue
-
-                    image_bytes = get_image_data(filename, subfolder, img_type)
-
-                    if image_bytes:
-                        file_extension = os.path.splitext(filename)[1] or ".png"
-
-                        if os.environ.get("BUCKET_ENDPOINT_URL"):
-                            try:
-                                with tempfile.NamedTemporaryFile(
-                                    suffix=file_extension, delete=False
-                                ) as temp_file:
-                                    temp_file.write(image_bytes)
-                                    temp_file_path = temp_file.name
-                                print(
-                                    f"worker-comfyui - Wrote image bytes to temporary file: {temp_file_path}"
-                                )
-
-                                print(f"worker-comfyui - Uploading {filename} to S3...")
-                                s3_url = rp_upload.upload_image(job_id, temp_file_path)
-                                os.remove(temp_file_path)  # Clean up temp file
-                                print(
-                                    f"worker-comfyui - Uploaded {filename} to S3: {s3_url}"
-                                )
-                                # Append dictionary with filename and URL
-                                output_data.append(
-                                    {
-                                        "filename": filename,
-                                        "type": "s3_url",
-                                        "data": s3_url,
-                                    }
-                                )
-                            except Exception as e:
-                                error_msg = f"Error uploading {filename} to S3: {e}"
-                                print(f"worker-comfyui - {error_msg}")
-                                errors.append(error_msg)
-                                if "temp_file_path" in locals() and os.path.exists(
-                                    temp_file_path
-                                ):
-                                    try:
-                                        os.remove(temp_file_path)
-                                    except OSError as rm_err:
-                                        print(
-                                            f"worker-comfyui - Error removing temp file {temp_file_path}: {rm_err}"
-                                        )
-                        else:
-                            # Return as base64 string
-                            try:
-                                base64_image = base64.b64encode(image_bytes).decode(
-                                    "utf-8"
-                                )
-                                # Append dictionary with filename and base64 data
-                                output_data.append(
-                                    {
-                                        "filename": filename,
-                                        "type": "base64",
-                                        "data": base64_image,
-                                    }
-                                )
-                                print(f"worker-comfyui - Encoded {filename} as base64")
-                            except Exception as e:
-                                error_msg = f"Error encoding {filename} to base64: {e}"
-                                print(f"worker-comfyui - {error_msg}")
-                                errors.append(error_msg)
-                    else:
-                        error_msg = f"Failed to fetch image data for {filename} from /view endpoint."
-                        errors.append(error_msg)
-
-            # Check for other output types
-            other_keys = [k for k in node_output.keys() if k != "images"]
-            if other_keys:
+            # Anything left unhandled is reported. ComfyUI's own markers
+            # ("animated", "skipped") describe the files handled above.
+            unhandled_keys = {
+                k
+                for k, v in node_output.items()
+                if k not in ("images", "audio", "videos", "gifs", "animated", "skipped")
+            }
+            if unhandled_keys:
                 warn_msg = (
-                    f"Node {node_id} produced unhandled output keys: {other_keys}."
+                    f"Node {node_id} produced unhandled output keys: "
+                    f"{sorted(unhandled_keys)}."
                 )
                 print(f"worker-comfyui - WARNING: {warn_msg}")
                 print(
@@ -1118,27 +1325,42 @@ def handler(job):
 
     final_result = {}
 
-    if output_data:
-        final_result["images"] = output_data
+    # Key by output kind so a workflow's images, videos and audio keep their
+    # meaning ("images" stays the key for image outputs).
+    for output_type in OUTPUT_KEYS:
+        entries = [entry for entry in output_data if output_type in entry]
+        if entries:
+            # "<kind>" (base64 / s3_url) is the internal marker for which
+            # response key the entry belongs under; expose it as "type".
+            final_result[output_type] = [
+                {
+                    "filename": entry["filename"],
+                    "type": entry[output_type],
+                    "data": entry["data"],
+                }
+                for entry in entries
+            ]
 
     if errors:
         final_result["errors"] = errors
         print(f"worker-comfyui - Job completed with errors/warnings: {errors}")
 
     if not output_data and errors:
-        print(f"worker-comfyui - Job failed with no output images.")
+        print(f"worker-comfyui - Job failed with no outputs.")
         return {
             "error": "Job processing failed",
             "details": errors,
         }
     elif not output_data and not errors:
         print(
-            f"worker-comfyui - Job completed successfully, but the workflow produced no images."
+            f"worker-comfyui - Job completed successfully, but the workflow produced no outputs."
         )
         final_result["status"] = "success_no_images"
         final_result["images"] = []
 
-    print(f"worker-comfyui - Job completed. Returning {len(output_data)} image(s).")
+    print(
+        f"worker-comfyui - Job completed. Returning {len(output_data)} output file(s)."
+    )
     return final_result
 
 

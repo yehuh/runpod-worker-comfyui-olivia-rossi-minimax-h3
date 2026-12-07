@@ -9,7 +9,7 @@
 - **Platform mismatch**: Always build with `--platform linux/amd64` for Runpod deployment. Omitting this on ARM hosts (Apple Silicon) produces images that silently fail on Runpod.
 - **No linter or formatter configured**: Follow PEP 8 by convention; there are no pre-commit hooks or CI lint checks.
 - **ComfyUI-Manager forced offline**: `start.sh` calls `comfy-manager-set-mode offline` on every boot. Custom nodes cannot be installed at runtime through the Manager UI — they must be baked into the Docker image.
-- **Network volume mount point**: Models on a network volume must match the directory structure in `src/extra_model_paths.yaml`. The volume is expected at `/runpod-volume` with a `comfyui/models/` subtree.
+- **Network volume mount point**: Models on a network volume must match the directory structure in `src/extra_model_paths.yaml`. The volume is expected at `/runpod-volume` with a `comfyui/models/` subtree. The `checkpoints/`, `unet/`, `clip/` and `vae/` keys there are *legacy* ComfyUI names that `text_encoders`/`diffusion_models` also map onto: do not add `text_encoders`/`diffusion_models` keys, or a volume with both directory names lists every file twice.
 
 ## Model type detection (for workflow parsing)
 
@@ -18,8 +18,21 @@ Node types map to model directories — this is ComfyUI domain knowledge not enc
 - `UpscaleModelLoader` → `upscale_models`
 - `VAELoader` → `vae`
 - `UNETLoader`, `UnetLoaderGGUF`, `Hy3DModelLoader` → `diffusion_models`
-- `DualCLIPLoader`, `TripleCLIPLoader` → `text_encoders`
-- `LoraLoader` → `loras`
+- `CLIPLoader`, `DualCLIPLoader`, `TripleCLIPLoader` → `text_encoders`
+- `LoraLoader`, `LoraLoaderModelOnly` → `loras`
+
+Loader inputs are not always `[[files], {...}]`. `UnetLoaderGGUF` registers
+`[dequant_dtype_options, patch_dtype_options, [files], {...}]`, so
+`_loader_field_options` takes the right-most option list (`_parse_model_path_argument`)
+instead of position 0.
+
+## Output kinds
+
+ComfyUI reports saved files for every output node in the `images` list — `SaveVideo`
+adds `animated`/`skipped` markers, `SaveAudio` uses the same list. `handler.py`
+therefore classifies outputs by file extension (`_output_kind`) and returns them
+under `output.images` / `output.videos` / `output.audio`. Do not reintroduce
+list-key based detection.
 
 ## Custom node compatibility
 

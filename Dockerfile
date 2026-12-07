@@ -9,6 +9,7 @@ ARG COMFYUI_VERSION=0.34.0
 ARG CUDA_VERSION_FOR_COMFY=12.8
 ARG ENABLE_PYTORCH_UPGRADE=false
 ARG PYTORCH_INDEX_URL
+ARG PYTORCH_VERSION
 
 # Prevents prompts from packages asking for user input during installation
 ENV DEBIAN_FRONTEND=noninteractive
@@ -59,9 +60,13 @@ RUN if [ -n "${CUDA_VERSION_FOR_COMFY}" ]; then \
       /usr/bin/yes | comfy --workspace /comfyui install --version "${COMFYUI_VERSION}" --nvidia; \
     fi
 
-# Upgrade PyTorch if needed (for newer CUDA versions)
+# Upgrade PyTorch if needed (for newer CUDA versions). PYTORCH_VERSION pins the
+# builds (e.g. "2.11.0"); unset keeps the previous latest-of-index behavior.
 RUN if [ "$ENABLE_PYTORCH_UPGRADE" = "true" ]; then \
-      uv pip install --force-reinstall torch torchvision torchaudio --index-url ${PYTORCH_INDEX_URL}; \
+      if [ -n "${PYTORCH_VERSION}" ]; then VERSION_SPEC="==${PYTORCH_VERSION}"; fi; \
+      uv pip install --force-reinstall \
+        torch${VERSION_SPEC} torchvision${VERSION_SPEC} torchaudio${VERSION_SPEC} \
+        --index-url ${PYTORCH_INDEX_URL}; \
     fi
 
 # comfy-cli installs ComfyUI into its own workspace venv (/comfyui/.venv), but
@@ -86,8 +91,15 @@ RUN if [ "$ENABLE_PYTORCH_UPGRADE" = "true" ]; then \
 # a cu13 torch fails CUDA init at startup. cu128 builds run on driver >= 570,
 # i.e. every allowed host. Installing torch first satisfies the bare `torch`
 # requirement so the PyPI pass doesn't touch it.
-RUN uv pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 \
-      --index-url https://download.pytorch.org/whl/cu128 \
+#
+# Targets that need a different torch (e.g. Blackwell + cu130 for Minimax H3
+# int8_convrot) pass BASE_TORCH_PACKAGES / BASE_TORCH_INDEX_URL instead — a
+# force-reinstall upgrade here would pull torchaudio up to a version that the
+# matching torchvision/torch pair does not exist for.
+ARG BASE_TORCH_PACKAGES=torch==2.11.0\ torchvision==0.26.0\ torchaudio==2.11.0
+ARG BASE_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+RUN uv pip install ${BASE_TORCH_PACKAGES} \
+      --index-url ${BASE_TORCH_INDEX_URL} \
     && uv pip install -r /comfyui/requirements.txt \
     && for r in /comfyui/custom_nodes/*/requirements.txt; do \
          [ -f "$r" ] && uv pip install -r "$r" || true; \
@@ -141,7 +153,7 @@ ARG MODEL_TYPE=flux1-dev-fp8
 WORKDIR /comfyui
 
 # Create necessary directories upfront
-RUN mkdir -p models/checkpoints models/vae models/unet models/clip models/text_encoders models/diffusion_models models/model_patches
+RUN mkdir -p models/checkpoints models/vae models/unet models/clip models/text_encoders models/diffusion_models models/model_patches models/embeddings
 
 # Download checkpoints/vae/unet/clip models to include in image based on model type
 RUN if [ "$MODEL_TYPE" = "sdxl" ]; then \
@@ -177,6 +189,48 @@ RUN if [ "$MODEL_TYPE" = "z-image-turbo" ]; then \
       wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O models/diffusion_models/z_image_turbo_bf16.safetensors https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors && \
       wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O models/vae/ae.safetensors https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors && \
       wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O models/model_patches/Z-Image-Turbo-Fun-Controlnet-Union.safetensors https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union/resolve/main/Z-Image-Turbo-Fun-Controlnet-Union.safetensors; \
+    fi
+
+# MiniMax H3 image-to-video (with native audio). Combines the OliviaRossi
+# Sulphur-3 / 10Eros-Max / Singularity-V2 Tri-PRISM merge (Turbo-Fusion 8-step
+# and the MMH3 realism slider are baked into the weights, so no Lightning LoRA
+# is needed) with the stock H3 text encoder and VAEs.
+#
+# SULPHUR3_WEIGHT_VARIANT picks the diffusion model:
+#   w6a8         15.0 GiB  w6a8_int8, needs Ampere+ (recommended)
+#   int8         19.6 GiB  int8_convrot
+#   bf16         37.5 GiB  full BF16
+#   w4a8         11.8 GiB  asym_w4a8_int8 mixed
+#   h3tiny-int8  16.0 GiB  17B-style depth-pruned (42 blocks), int8_convrot
+#   h3tiny-w4a8  10.1 GiB  17B-style depth-pruned (42 blocks), asym_w4a8_int8
+ARG SULPHUR3_WEIGHT_VARIANT=w6a8
+ENV SULPHUR3_WEIGHT_VARIANT=${SULPHUR3_WEIGHT_VARIANT}
+
+RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
+      set -eu; \
+      : "${HUGGINGFACE_ACCESS_TOKEN:=}"; \
+      case "${SULPHUR3_WEIGHT_VARIANT}" in \
+        w6a8) UNET="Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_pruned_w6a8_g32.safetensors" ;; \
+        int8) UNET="Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors" ;; \
+        bf16) UNET="Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_bf16.safetensors" ;; \
+        w4a8) UNET="Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_pruned_w4a8_mixed.safetensors" ;; \
+        h3tiny-int8) UNET="Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_h3tiny17b_int8_convrot.safetensors" ;; \
+        h3tiny-w4a8) UNET="Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_h3tiny17b_w4a8_mixed.safetensors" ;; \
+        *) echo "Unknown SULPHUR3_WEIGHT_VARIANT '${SULPHUR3_WEIGHT_VARIANT}'" >&2; exit 1 ;; \
+      esac; \
+      wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O "models/diffusion_models/${UNET}" "https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion/resolve/main/${UNET}"; \
+      wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors; \
+      wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O models/vae/minimax_h3_video_vae_int8_convrot.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors; \
+      wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O models/vae/minimax_h3_audio_vae_fp32.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors; \
+      for e in art_is_explosion blooming_flowers bullet_time dark_magic fire_breath four_seasons kiss_camera spiral_ascent storm_magic truman_show; do \
+        wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" -O "models/embeddings/minimaxh3_${e}.safetensors" "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/embeddings/minimaxh3_${e}.safetensors"; \
+      done; \
+    fi
+
+# Copy the deployable MiniMax H3 API-format workflow into ComfyUI's input dir so
+# it can be sent by name via the request's input.workflow_template.
+RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
+      mkdir -p input && cp workflows/*.json input/; \
     fi
 
 # Stage 3: Final image

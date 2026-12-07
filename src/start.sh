@@ -64,18 +64,29 @@ echo "worker-comfyui: Starting ComfyUI"
 # Allow operators to tweak verbosity; default is DEBUG.
 : "${COMFY_LOG_LEVEL:=DEBUG}"
 
+# ComfyUI enables PyTorch's cudaMallocAsync allocator by default, and its
+# per-stream memory pools can OOM on large multi-component models (video models
+# load a 15 GB+ diffusion model, a 15 GB+ text encoder, and two VAEs side by
+# side). COMFY_DISABLE_CUDA_MALLOC=true falls back to PyTorch's native caching
+# allocator, which handles those allocations smoothly.
+COMFY_EXTRA_ARGS=()
+if [ "${COMFY_DISABLE_CUDA_MALLOC,,}" == "true" ]; then
+    COMFY_EXTRA_ARGS+=(--disable-cuda-malloc)
+    echo "worker-comfyui: cudaMallocAsync disabled (COMFY_DISABLE_CUDA_MALLOC=true)"
+fi
+
 # PID file used by the handler to detect if ComfyUI is still running
 COMFY_PID_FILE="/tmp/comfyui.pid"
 
 # Serve the API and don't shutdown the container
 if [ "$SERVE_API_LOCALLY" == "true" ]; then
-    python -u /comfyui/main.py --disable-auto-launch --disable-metadata --listen --verbose "${COMFY_LOG_LEVEL}" --log-stdout &
+    python -u /comfyui/main.py --disable-auto-launch --disable-metadata --listen --verbose "${COMFY_LOG_LEVEL}" --log-stdout "${COMFY_EXTRA_ARGS[@]}" &
     echo $! > "$COMFY_PID_FILE"
 
     echo "worker-comfyui: Starting RunPod Handler"
     python -u /handler.py --rp_serve_api --rp_api_host=0.0.0.0
 else
-    python -u /comfyui/main.py --disable-auto-launch --disable-metadata --verbose "${COMFY_LOG_LEVEL}" --log-stdout &
+    python -u /comfyui/main.py --disable-auto-launch --disable-metadata --verbose "${COMFY_LOG_LEVEL}" --log-stdout "${COMFY_EXTRA_ARGS[@]}" &
     echo $! > "$COMFY_PID_FILE"
 
     echo "worker-comfyui: Starting RunPod Handler"

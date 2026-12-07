@@ -39,8 +39,20 @@ Models must be placed in the following structure on your network volume:
     ├── controlnet/       # ControlNet models (.safetensors, .pt)
     ├── embeddings/       # Textual inversion embeddings (.safetensors, .pt)
     ├── upscale_models/   # Upscaling models (.safetensors, .pt)
-    ├── unet/             # UNet models
+    ├── unet/             # UNet / diffusion models (also readable as diffusion_models/)
     └── configs/          # Model configs (.yaml, .json)
+```
+
+MiniMax H3 image-to-video (see [Minimax H3 image to video](minimax-h3.md))
+needs four files — the Sulphur3 checkpoint, the Qwen3-VL text encoder, the
+video VAE and the audio VAE:
+
+```text
+/runpod-volume/models/
+├── unet/   Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_pruned_w6a8_g32.safetensors
+├── clip/   qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+└── vae/    minimax_h3_video_vae_int8_convrot.safetensors
+            minimax_h3_audio_vae_fp32.safetensors
 ```
 
 > **Note**
@@ -57,6 +69,7 @@ ComfyUI only recognizes files with specific extensions when scanning model direc
 | LoRAs          | `.safetensors`, `.pt`                       |
 | VAE            | `.safetensors`, `.pt`, `.bin`               |
 | CLIP           | `.safetensors`, `.pt`, `.bin`               |
+| UNet / Diffusion | `.safetensors`, `.pt`, `.bin`, `.gguf`    |
 | ControlNet     | `.safetensors`, `.pt`, `.pth`, `.bin`       |
 | Embeddings     | `.safetensors`, `.pt`, `.bin`               |
 | Upscale Models | `.safetensors`, `.pt`, `.pth`               |

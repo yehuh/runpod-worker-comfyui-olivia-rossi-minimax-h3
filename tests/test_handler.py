@@ -73,7 +73,12 @@ class TestValidateInput(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(
             validated_data,
-            {"workflow": {"key": "value"}, "images": None, "comfy_org_api_key": None},
+            {
+                "workflow": {"key": "value"},
+                "workflow_template": None,
+                "images": None,
+                "comfy_org_api_key": None,
+            },
         )
 
     def test_valid_input_with_workflow_and_images(self):
@@ -422,6 +427,320 @@ class TestHandlerPreflightOrdering(unittest.TestCase):
         self.assertNotIn("error", result)
         mock_queue.assert_called_once()
         self.assertEqual(mock_queue.call_args[0][0], workflow)
+
+
+class TestOptionListParsing(unittest.TestCase):
+    """Loader inputs may carry further option args before/after the file list."""
+
+    def test_file_list_first(self):
+        spec = [["a.safetensors", "b.safetensors"], {}]
+        self.assertEqual(handler._parse_model_path_argument(spec), -2)
+
+    def test_file_list_after_dtype_options(self):
+        # UnetLoaderGGUF: [dequant_dtype, patch_dtype, [files], {}]
+        spec = [["fp16", "bf16"], [], ["a.gguf"], {}]
+        self.assertEqual(handler._parse_model_path_argument(spec), -2)
+
+    def test_non_option_spec(self):
+        self.assertIsNone(handler._parse_model_path_argument(["INT", {}]))
+        self.assertIsNone(handler._parse_model_path_argument([]))
+
+    @patch("handler.requests.get")
+    def test_gguf_loader_options_are_listed(self, mock_get):
+        object_info = {
+            "UnetLoaderGGUF": {
+                "input": {
+                    "required": {
+                        "unet_name": [["fp16", "bf16"], [], ["model.gguf"], {}]
+                    }
+                }
+            }
+        }
+        mock_get.return_value = _mock_object_info_response(object_info)
+        self.assertEqual(
+            handler.get_available_models(),
+            {"diffusion_models": ["model.gguf"]},
+        )
+
+
+class TestMinimaxH3WorkflowValidation(unittest.TestCase):
+    """A MiniMax H3 workflow validates against the image's native loaders."""
+
+    def _object_info(self):
+        return {
+            "UNETLoader": {
+                "input": {
+                    "required": {
+                        "unet_name": [
+                            [
+                                "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_pruned_w6a8_g32.safetensors"
+                            ],
+                            {"tooltip": "The diffusion model."},
+                        ],
+                        "weight_dtype": [["default", "fp8_e4m3fn"]],
+                    }
+                }
+            },
+            "CLIPLoader": {
+                "input": {
+                    "required": {
+                        "clip_name": [
+                            ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"],
+                            {"tooltip": "model"},
+                        ],
+                        "type": ["minimax", {"tooltip": "type"}],
+                        "device": [["default", "cpu"]],
+                    }
+                }
+            },
+            "VAELoader": {
+                "input": {
+                    "required": {
+                        "vae_name": [
+                            [
+                                "minimax_h3_video_vae_int8_convrot.safetensors",
+                                "minimax_h3_audio_vae_fp32.safetensors",
+                            ],
+                            {},
+                        ]
+                    }
+                }
+            },
+            "LoadImage": {
+                "input": {"required": {"image": [["example.png"], {}]}}
+            },
+        }
+
+    def _validate(self, workflow):
+        with patch("handler.requests.get") as mock_get:
+            mock_get.return_value = _mock_object_info_response(self._object_info())
+            return handler.validate_workflow_models(workflow)
+
+    def test_bundled_template_is_valid(self):
+        with open(
+            os.path.join(_REPO_ROOT, "workflows", "minimax_h3_sulphur3_i2v.json")
+        ) as f:
+            workflow = json.load(f)
+        self.assertIsNone(self._validate(workflow))
+
+    def test_missing_text_encoder_names_the_volume_dir(self):
+        workflow = {
+            "3": {
+                "class_type": "CLIPLoader",
+                "inputs": {
+                    "clip_name": "qwen3vl_32b.safetensors",
+                    "type": "minimax",
+                    "device": "default",
+                },
+            }
+        }
+        error = self._validate(workflow)
+        self.assertIsNotNone(error)
+        self.assertIn("qwen3vl_32b.safetensors", error)
+        self.assertIn("/runpod-volume/models/clip/", error)
+
+
+class TestWorkflowTemplate(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.tmpdir = tempfile.mkdtemp()
+        self.patch = patch.object(handler, "COMFY_INPUT_DIR", self.tmpdir)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        import shutil
+
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _write(self, name, payload):
+        with open(os.path.join(self.tmpdir, name), "w") as f:
+            json.dump(payload, f)
+
+    def test_loads_template(self):
+        self._write("t.json", {"1": {"class_type": "KSampler", "inputs": {}}})
+        error, workflow = handler._load_workflow_template("t.json")
+        self.assertIsNone(error)
+        self.assertIn("1", workflow)
+
+    def test_missing_template_lists_available(self):
+        self._write("other.json", {})
+        error, workflow = handler._load_workflow_template("t.json")
+        self.assertIsNone(workflow)
+        self.assertIn("t.json", error)
+        self.assertIn("other.json", error)
+
+    def test_rejects_path_traversal(self):
+        error, _ = handler._load_workflow_template("../t.json")
+        self.assertIn("bare file name", error)
+
+    def test_rejects_non_json(self):
+        error, _ = handler._load_workflow_template("t.txt")
+        self.assertIn(".json", error)
+
+    def test_validate_input_template_only(self):
+        validated, error = handler.validate_input({"workflow_template": "t.json"})
+        self.assertIsNone(error)
+        self.assertIsNone(validated["workflow"])
+        self.assertEqual(validated["workflow_template"], "t.json")
+
+    def test_validate_input_rejects_both(self):
+        _, error = handler.validate_input(
+            {"workflow": {"1": {}}, "workflow_template": "t.json"}
+        )
+        self.assertIn("not both", error)
+
+    def test_validate_input_rejects_non_string_template(self):
+        _, error = handler.validate_input({"workflow_template": 5})
+        self.assertIn("string", error)
+
+    @patch("handler.check_server", return_value=False)
+    @patch("handler.requests.get")
+    def test_handler_loads_template(self, mock_get, _check_server):
+        self._write("t.json", {"1": {"class_type": "KSampler", "inputs": {}}})
+        mock_get.side_effect = handler.requests.RequestException("no ComfyUI")
+        job = {"id": "job-tpl", "input": {"workflow_template": "t.json"}}
+        result = handler.handler(job)
+        # The template resolved; the job stops at the ComfyUI reachability check.
+        self.assertIn("not reachable", result["error"])
+
+    @patch("handler.check_server", return_value=False)
+    @patch("handler.requests.get")
+    def test_handler_reports_missing_template(self, mock_get, _check_server):
+        mock_get.side_effect = handler.requests.RequestException("no ComfyUI")
+        job = {"id": "job-tpl", "input": {"workflow_template": "nope.json"}}
+        result = handler.handler(job)
+        self.assertIn("nope.json", result["error"])
+        self.assertIn("not found", result["error"])
+
+
+class TestOutputKinds(unittest.TestCase):
+    def test_classify(self):
+        self.assertEqual(handler._output_kind("a_00001_.mp4"), "videos")
+        self.assertEqual(handler._output_kind("a.flac"), "audio")
+        self.assertEqual(handler._output_kind("a_00001_.png"), "images")
+        self.assertEqual(handler._output_kind(None), "images")
+
+    def test_content_types(self):
+        self.assertEqual(handler.CONTENT_TYPES[".mp4"], "video/mp4")
+        self.assertEqual(handler.CONTENT_TYPES[".webm"], "video/webm")
+
+    @patch("handler.get_image_data", return_value=b"vid-bytes")
+    def test_collect_video_as_base64(self, mock_get):
+        errors = []
+        with patch.dict(os.environ, {"BUCKET_ENDPOINT_URL": ""}, clear=False):
+            os.environ.pop("BUCKET_ENDPOINT_URL", None)
+            result = handler._collect_output_file(
+                "job-1",
+                "videos",
+                "16",
+                {
+                    "filename": "minimax_h3_00001_.mp4",
+                    "subfolder": "minimax_h3",
+                    "type": "output",
+                    "frame_rate": 24,
+                },
+                errors,
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(result["filename"], "minimax_h3_00001_.mp4")
+        self.assertEqual(result["videos"], "base64")
+        self.assertEqual(
+            base64.b64decode(result["data"]), b"vid-bytes"
+        )
+        # Videos get the long fetch timeout.
+        self.assertEqual(mock_get.call_args.kwargs["timeout"], handler.VIDEO_FETCH_TIMEOUT_S)
+
+    @patch("handler.get_image_data", return_value=None)
+    def test_collect_fetch_failure_is_recorded(self, _mock_get):
+        errors = []
+        result = handler._collect_output_file(
+            "job-1", "videos", "16", {"filename": "x.mp4", "type": "output"}, errors
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(errors), 1)
+
+    def test_collect_skips_temp_files(self):
+        errors = []
+        result = handler._collect_output_file(
+            "job-1", "images", "9", {"filename": "x.png", "type": "temp"}, errors
+        )
+        self.assertIsNone(result)
+        self.assertEqual(errors, [])
+
+    @patch("handler.rp_upload.upload_file_to_bucket", return_value="https://s3/x.mp4")
+    @patch("handler.get_image_data", return_value=b"vid-bytes")
+    def test_collect_video_to_s3_uses_video_content_type(self, _get, mock_upload):
+        errors = []
+        with patch.dict(os.environ, {"BUCKET_ENDPOINT_URL": "https://s3.example"}):
+            result = handler._collect_output_file(
+                "job-1", "videos", "16", {"filename": "x.mp4", "type": "output"}, errors
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(result["videos"], "s3_url")
+        self.assertEqual(result["data"], "https://s3/x.mp4")
+        kwargs = mock_upload.call_args.kwargs
+        self.assertEqual(kwargs["extra_args"]["ContentType"], "video/mp4")
+        self.assertIn("job-1", kwargs["prefix"])
+
+
+class TestVideoJobResult(unittest.TestCase):
+    """handler() returns a SaveVideo output under 'videos', not 'images'."""
+
+    @patch("handler.get_history")
+    @patch("handler.queue_workflow")
+    @patch("handler.websocket.WebSocket")
+    @patch("handler.check_server", return_value=True)
+    @patch("handler.requests.get")
+    def test_video_output_is_returned_as_video(
+        self, mock_get, _check, mock_ws_cls, mock_queue, mock_history
+    ):
+        os.environ.pop("BUCKET_ENDPOINT_URL", None)
+        mock_get.return_value = _mock_object_info_response(_make_object_info())
+        mock_queue.return_value = {"prompt_id": "abc"}
+        mock_history.return_value = {
+            "abc": {
+                "outputs": {
+                    "16": {
+                        "images": [
+                            {
+                                "filename": "clip_00001_.mp4",
+                                "subfolder": "minimax_h3",
+                                "type": "output",
+                            }
+                        ],
+                        "animated": [True],
+                    }
+                }
+            }
+        }
+        mock_ws = MagicMock()
+        mock_ws.recv.return_value = json.dumps(
+            {"type": "executing", "data": {"node": None, "prompt_id": "abc"}}
+        )
+        mock_ws_cls.return_value = mock_ws
+        with patch("handler.get_image_data", return_value=b"vid"):
+            job = {
+                "id": "job-3",
+                "input": {
+                    "workflow": {
+                        "1": {
+                            "class_type": "CheckpointLoaderSimple",
+                            "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"},
+                        }
+                    }
+                },
+            }
+            result = handler.handler(job)
+
+        self.assertNotIn("error", result)
+        self.assertNotIn("images", result)
+        self.assertEqual(len(result["videos"]), 1)
+        self.assertEqual(result["videos"][0]["filename"], "clip_00001_.mp4")
+        self.assertEqual(result["videos"][0]["type"], "base64")
+        self.assertEqual(base64.b64decode(result["videos"][0]["data"]), b"vid")
+        self.assertNotIn("images", result["videos"][0])
 
 
 if __name__ == "__main__":

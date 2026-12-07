@@ -19,6 +19,11 @@ MODEL_TYPES = {
     "upscale_models": [".safetensors", ".pt", ".pth"],
     "vae": [".safetensors", ".pt", ".bin"],
     "unet": [".safetensors", ".pt", ".bin"],
+    # Shared directory names used by newer ComfyUI workflows, including the
+    # Minimax H3 image (Minimax H3ImageToVideo loads from diffusion_models/,
+    # text_encoders/ and vae/, see src/extra_model_paths.yaml).
+    "diffusion_models": [".safetensors", ".pt", ".bin", ".gguf"],
+    "text_encoders": [".safetensors", ".pt", ".bin"],
 }
 
 
@@ -138,6 +143,9 @@ def print_expected_structure():
     print("        ├── loras/          <- Put your LoRA files here")
     print("        ├── vae/            <- Put your VAE files here")
     print("        ├── clip/           <- Put your CLIP models here")
+    print("        ├── text_encoders/  <- same as clip/, used by newer workflows")
+    print("        ├── unet/           <- diffusion models for UNETLoader")
+    print("        ├── diffusion_models/ <- same as unet/, used by newer workflows")
     print("        ├── controlnet/     <- Put your ControlNet models here")
     print("        ├── embeddings/     <- Put your embedding files here")
     print("        └── upscale_models/ <- Put your upscale models here")

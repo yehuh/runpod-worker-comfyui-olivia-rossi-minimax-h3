@@ -45,9 +45,17 @@ This is the simplest method if the official images meet your needs.
 | Stable Diffusion 3 Medium | `sd3`            | 5 GB                  | 20 GB                      |
 | FLUX.1 Schnell            | `flux1-schnell`  | 24 GB                 | 30 GB                      |
 | FLUX.1 dev                | `flux1-dev`      | 24 GB                 | 30 GB                      |
+| FLUX.1 dev (fp8)          | `flux1-dev-fp8`  | 16 GB                 | 20 GB                      |
+| Z-Image Turbo             | `z-image-turbo`  | 16 GB                 | 25 GB                      |
+| Minimax H3 (Sulphur3)     | `minimax-h3-sulphur3` | 80 GB (B200 recommended) | 64 GB                |
 | Base (No models)          | `base`           | N/A                   | 5 GB                       |
 
 _Note: Container sizes are approximate and might vary slightly. Custom images will vary based on included models/nodes._
+
+The `minimax-h3-sulphur3` image also needs a Blackwell-class host (driver ≥ 580,
+CUDA 13 runtime) and returns MP4 files under `output.videos`; see
+[Minimax H3 image to video](minimax-h3.md) for the full deployment, weight
+variants, and request examples.
 
 ## Deploying Custom Setups
 

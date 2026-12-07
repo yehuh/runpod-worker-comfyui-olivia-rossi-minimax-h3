@@ -9,6 +9,9 @@ This document outlines the environment variables available for configuring the `
 | `REFRESH_WORKER`     | When `true`, the worker pod will stop after each completed job to ensure a clean state for the next job. See the [RunPod documentation](https://docs.runpod.io/docs/handler-additional-controls#refresh-worker) for details. | `false` |
 | `SERVE_API_LOCALLY`  | When `true`, enables a local HTTP server simulating the RunPod environment for development and testing. See the [Development Guide](development.md#local-api) for more details.                                              | `false` |
 | `COMFY_ORG_API_KEY`  | Comfy.org API key to enable ComfyUI API Nodes. If set, it is sent with each workflow; clients can override per request via `input.api_key_comfy_org`.                                                                        | –       |
+| `COMFY_DISABLE_CUDA_MALLOC` | When `true`, starts ComfyUI with `--disable-cuda-malloc`. Use it for large multi-model graphs (e.g. the Minimax H3 image) that hit allocator OOMs.                                                                   | `false` |
+| `WORKFLOW_TEMPLATE_DIR` | Extra directory searched (after ComfyUI's `input/`) for `input.workflow_template` files, e.g. on a network volume.                                                                                                        | –       |
+| `COMFY_INPUT_DIR` | Where bundled workflow templates live inside the container.                                                                                                                              | `/comfyui/input` |
 
 ## Logging Configuration
 
@@ -27,7 +30,7 @@ This document outlines the environment variables available for configuring the `
 
 ## AWS S3 Upload Configuration
 
-Configure these variables **only** if you want the worker to upload generated images directly to an AWS S3 bucket. If these are not set, images will be returned as base64-encoded strings in the API response.
+Configure these variables **only** if you want the worker to upload generated images directly to an AWS S3 bucket. If these are not set, images will be returned as base64-encoded strings in the API response (videos, too — S3 is strongly recommended for video workflows).
 
 - **Prerequisites:**
   - An AWS S3 bucket in your desired region.
@@ -39,6 +42,10 @@ Configure these variables **only** if you want the worker to upload generated im
 | `BUCKET_ENDPOINT_URL`      | The full endpoint URL of your S3 bucket. **Must be set to enable S3 upload.**                                                           | `https://<your-bucket-name>.s3.<aws-region>.amazonaws.com` |
 | `BUCKET_ACCESS_KEY_ID`     | Your AWS access key ID associated with the IAM user that has write permissions to the bucket. Required if `BUCKET_ENDPOINT_URL` is set. | `AKIAIOSFODNN7EXAMPLE`                                     |
 | `BUCKET_SECRET_ACCESS_KEY` | Your AWS secret access key associated with the IAM user. Required if `BUCKET_ENDPOINT_URL` is set.                                      | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY`                 |
+
+Generated videos and audio files (`output.videos` / `output.audio`) are uploaded
+the same way, with a matching `Content-Type` (e.g. `video/mp4`). The legacy
+`RUNPOD_BUCKET_*` names are accepted as aliases.
 
 **Note:** Upload uses the `runpod` Python library helper `rp_upload.upload_image`, which handles creating a unique path within the bucket based on the `job_id`.
 

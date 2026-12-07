@@ -9,6 +9,9 @@ This guide covers methods for adding your own models, custom nodes, and static i
 > [ComfyUI-to-API](https://comfy.getrunpod.io) automatically generates a custom Dockerfile and GitHub repository from your ComfyUI workflow, eliminating the manual setup described below. See the [ComfyUI-to-API Documentation](https://docs.runpod.io/community-solutions/comfyui-to-api/overview) for details.
 >
 > Use the manual methods below only if you need fine-grained control or prefer to manage everything yourself.
+>
+> A complete worked example (large video model, CUDA 13 base, weight variants,
+> bundled workflow template) is in [Minimax H3 image to video](minimax-h3.md).
 
 ---
 

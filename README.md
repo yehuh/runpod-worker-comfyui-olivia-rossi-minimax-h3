@@ -40,6 +40,7 @@ These images are available on Docker Hub under `runpod/worker-comfyui`:
 - **`runpod/worker-comfyui:<version>-flux1-dev`**: Includes checkpoint, text encoders, and VAE for [FLUX.1 dev](https://huggingface.co/black-forest-labs/FLUX.1-dev).
 - **`runpod/worker-comfyui:<version>-sdxl`**: Includes checkpoint and VAEs for [Stable Diffusion XL](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0).
 - **`runpod/worker-comfyui:<version>-sd3`**: Includes checkpoint for [Stable Diffusion 3 medium](https://huggingface.co/stabilityai/stable-diffusion-3-medium).
+- **`runpod/worker-comfyui:<version>-minimax-h3-sulphur3`**: Image-to-video with native audio using [Minimax H3 Sulphur3 Tri-PRISM TurboFusion](https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion) (8-step turbo merge). See [Minimax H3 image to video](docs/minimax-h3.md).
 
 Replace `<version>` with the current release tag, check the [releases page](https://github.com/runpod-workers/worker-comfyui/releases) for the latest version.
 
@@ -81,7 +82,8 @@ The following tables describe the fields within the `input` object:
 | Field Path                | Type   | Required | Description                                                                                                                                |
 | ------------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `input`                   | Object | Yes      | Top-level object containing request data.                                                                                                  |
-| `input.workflow`          | Object | Yes      | The ComfyUI workflow exported in the [required format](#getting-the-workflow-json).                                                        |
+| `input.workflow`          | Object | One of `workflow` / `workflow_template` | The ComfyUI workflow exported in the [required format](#getting-the-workflow-json). |
+| `input.workflow_template` | String | One of `workflow` / `workflow_template` | Name of a workflow bundled with the image (e.g. `minimax_h3_sulphur3_i2v.json`), used instead of `input.workflow`. See [Minimax H3 image to video](docs/minimax-h3.md). |
 | `input.images`            | Array  | No       | Optional array of input images. Each image is uploaded to ComfyUI's `input` directory and can be referenced by its `name` in the workflow. |
 | `input.comfy_org_api_key` | String | No       | Optional per-request Comfy.org API key for API Nodes. Overrides the `COMFY_ORG_API_KEY` environment variable if both are set.              |
 
@@ -129,6 +131,8 @@ Each object within the `input.images` array must contain:
 | --------------- | ---------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
 | `output`        | Object           | Yes      | Top-level object containing the results of the job execution.                                               |
 | `output.images` | Array of Objects | No       | Present if the workflow generated images. Contains a list of objects, each representing one output image.   |
+| `output.videos` | Array of Objects | No       | Present if the workflow generated videos (e.g. a `SaveVideo` node). Same object shape as `output.images`.   |
+| `output.audio`  | Array of Objects | No       | Present if the workflow generated audio files (e.g. a `SaveAudio` node). Same object shape as `output.images`. |
 | `output.errors` | Array of Strings | No       | Present if non-fatal errors or warnings occurred during processing (e.g., S3 upload failure, missing data). |
 
 #### `output.images`
@@ -139,7 +143,7 @@ Each object in the `output.images` array has the following structure:
 | ---------- | ------ | ----------------------------------------------------------------------------------------------- |
 | `filename` | String | The original filename assigned by ComfyUI during generation.                                    |
 | `type`     | String | Indicates the format of the data. Either `"base64"` or `"s3_url"` (if S3 upload is configured). |
-| `data`     | String | Contains either the base64 encoded image string or the S3 URL for the uploaded image file.      |
+| `data`     | String | Contains either the base64 encoded file string or the S3 URL for the uploaded file.             |
 
 > [!NOTE]
 > The `output.images` field provides a list of all generated images (excluding temporary ones).
@@ -147,6 +151,7 @@ Each object in the `output.images` array has the following structure:
 > - If S3 upload is **not** configured (default), `type` will be `"base64"` and `data` will contain the base64 encoded image string.
 > - If S3 upload **is** configured, `type` will be `"s3_url"` and `data` will contain the S3 URL. See the [Configuration Guide](docs/configuration.md#example-s3-response) for an S3 example response.
 > - Clients interacting with the API need to handle this list-based structure under `output.images`.
+> - Generated files are grouped by extension: `.mp4`/`.webm`/`.mov`/`.mkv`/`.gif` outputs go to `output.videos`, audio files (`.flac`/`.mp3`/`.wav`/...) to `output.audio`, everything else to `output.images`. A video workflow therefore returns `output.videos`, not a list of PNG frames.
 
 ## Usage
 
