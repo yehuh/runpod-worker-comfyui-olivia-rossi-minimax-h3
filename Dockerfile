@@ -230,9 +230,15 @@ RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
     fi
 
 # Copy the deployable MiniMax H3 API-format workflow into ComfyUI's input dir so
-# it can be sent by name via the request's input.workflow_template.
+# it can be sent by name via the request's input.workflow_template. The bundle
+# lives in the NZ-only stage below so it cannot clash with the image's own
+# `pip`-installed `workflows` package (a same-named directory at / picks that
+# up when / is on sys.path, e.g. `python /handler.py`).
+FROM base AS workflow_bundle
+COPY workflows /comfyui-input
+
 RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
-      mkdir -p input && cp workflows/*.json input/; \
+      mkdir -p input && cp /comfyui-input/*.json input/; \
     fi
 
 # Stage 3: Final image
