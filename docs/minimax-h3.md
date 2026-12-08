@@ -13,6 +13,13 @@ the weights, **no Lightning LoRA is needed** — 8 steps run directly.
 
 ## Build the image
 
+> [!IMPORTANT]
+> This image needs ~40 GB of weights baked in, so **RunPod's GitHub/Hub builder cannot
+> build it**: that builder stops after 30 minutes (`Build exceeded maximum time limit of
+> 1800 seconds`). Build it locally or in CI (no time limit) and point a RunPod template
+> at the pushed image. Without the weights the worker only has the base models and every
+> H3 workflow fails the pre-flight check with `not found in diffusion_models`.
+
 ```bash
 # Always build for RunPod:
 docker build --platform linux/amd64 \

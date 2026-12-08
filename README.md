@@ -40,7 +40,7 @@ These images are available on Docker Hub under `runpod/worker-comfyui`:
 - **`runpod/worker-comfyui:<version>-flux1-dev`**: Includes checkpoint, text encoders, and VAE for [FLUX.1 dev](https://huggingface.co/black-forest-labs/FLUX.1-dev).
 - **`runpod/worker-comfyui:<version>-sdxl`**: Includes checkpoint and VAEs for [Stable Diffusion XL](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0).
 - **`runpod/worker-comfyui:<version>-sd3`**: Includes checkpoint for [Stable Diffusion 3 medium](https://huggingface.co/stabilityai/stable-diffusion-3-medium).
-- **`runpod/worker-comfyui:<version>-minimax-h3-sulphur3`**: Image-to-video with native audio using [Minimax H3 Sulphur3 Tri-PRISM TurboFusion](https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion) (8-step turbo merge). See [Minimax H3 image to video](docs/minimax-h3.md).
+- **`runpod/worker-comfyui:<version>-minimax-h3-sulphur3`** (built by the release workflow / `docker buildx bake`; not yet on Docker Hub — build it yourself with `MODEL_TYPE=minimax-h3-sulphur3`): Image-to-video with native audio using [Minimax H3 Sulphur3 Tri-PRISM TurboFusion](https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion) (8-step turbo merge). See [Minimax H3 image to video](docs/minimax-h3.md).
 
 Replace `<version>` with the current release tag, check the [releases page](https://github.com/runpod-workers/worker-comfyui/releases) for the latest version.
 

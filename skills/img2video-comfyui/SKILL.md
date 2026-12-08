@@ -13,33 +13,55 @@ description: Turn one still image into a short video (with audio) on the RunPod 
 > 別跟 `w59u2a9t5lat41` 搞混：那是參數式 API（吃 `image_url`），這裡是 **ComfyUI workflow API**（吃 `input.workflow`），
 > 兩個格式互不相容。
 
-## ⚠️ 狀態（2026-12-08 23:05）：尚未端到端驗證
+## 狀態（2026-12-08）：已接好，待換上含權重的映像
 
-Endpoint 設定已改成 **B200 / H200 / RTX PRO 6000、Container Disk 64 GB**
-（template `bdxfkp5x2g`、`gpuIds=BLACKWELL_180,HOPPER_141,BLACKWELL_96`），但映像仍是
-**`runpod/worker-comfyui:5.10.0-base`（base 版，無 H3 權重）**：
+Endpoint `goinxymn1p7d1n` 目前設定（已透過 RunPod GraphQL API 寫入並驗證）：
 
-> RunPod 的 GitHub builder 對這個映像有 **30 分鐘 build 上限**，而下載 ~40 GB 權重
-> 在 30 分鐘內完成不了（最新一次 build: `Build exceeded maximum time limit of 1800 seconds`）。
-> Docker Hub 上 `runpod/worker-comfyui` 沒有 `-minimax-h3-sulphur3` tag，所以目前只能
-> 自建映像推 registry，再把 template 的 `imageName` 指過去。
+| 設定 | 值 |
+| --- | --- |
+| `gpuIds` | `BLACKWELL_180,HOPPER_141,BLACKWELL_96`（B200 / H200 / RTX PRO 6000） |
+| `containerDiskInGb` | `64` |
+| `imageName` | `runpod/worker-comfyui:5.10.0-base` ← **仍是 base，沒有 H3 權重** |
+| workers | min 0 / max 3、idle 60s |
 
+所以現在送 i2v workflow 會在 pre-flight 被擋（`models: {}`、`vae: ['pixel_space']`）。
+換映像之後這個 skill 不需修改即可出片。
 
-送 i2v workflow 會在 pre-flight 就被擋（`models: {}`、`Available vae: 'pixel_space'`）。
+**為什麼不用 RunPod 的 GitHub build**：builder 有 30 分鐘硬上限
+（`Build exceeded maximum time limit of 1800 seconds`），而這個映像要下載 ~40 GB 權重
+（16 GB 模型 + 15.7 GB Qwen3-VL + VAE + embeddings），一定超時；Docker Hub 上
+`runpod/worker-comfyui` 也沒有 `-minimax-h3-sulphur3` tag。
 
-**這個 skill 的腳本格式正確（實測可以送出 job、被 endpoint 接受），但要在有權重的映像上才會出片。**
-可行路徑（任一）：
+**要出片，把 template `bdxfkp5x2g` 的 `imageName` 換成自建映像**：
 
-1. **本機（或 CI）build + 推 registry**：`docker build --platform linux/amd64 --build-arg MODEL_TYPE=minimax-h3-sulphur3 -t <registry>/worker-comfyui:h3-sulphur3 .`，template 指向這個 image（見 `docs/minimax-h3.md`）。
-2. **從 Hub 發佈**：`docker/bake-action` 或 Hub 的 release build 沒有 30 分鐘限制，`minimax-h3-sulphur3` target 已定義在 `docker-bake.hcl`。
-3. **base 映像 + 網路磁碟**（臨時，不推薦）：掛 `/runpod-volume`，把 4 個檔案放進 `unet/`、`clip/`、`vae/`；目前 base 映像是 ComfyUI 0.34、缺 `w6a8` 需要的原生節點與 cu130 torch，會退回慢速路徑。
+```bash
+docker build --platform linux/amd64 \
+  --build-arg MODEL_TYPE=minimax-h3-sulphur3 \
+  -t <dockerhub-id>/worker-comfyui-h3:sulphur3 .
+docker push <dockerhub-id>/worker-comfyui-h3:sulphur3
+```
 
-驗證指令（出片即成功）：
+```bash
+# 換掉 template 的映像（需 management API key）
+curl -s -X POST https://api.runpod.io/graphql \
+  -H "Authorization: Bearer $RUNPOD_ALL_AUTH" -H "Content-Type: application/json" \
+  -d '{"query":"mutation { saveTemplate(input: {id: \"bdxfkp5x2g\", name: \"runpod-worker-comfyui-olivia-rossi-minimax-h3__template__4454daa7\", imageName: \"<dockerhub-id>/worker-comfyui-h3:sulphur3\", containerDiskInGb: 64, volumeInGb: 0, dockerArgs: \"\", env: [], isServerless: true}) { id imageName } }"}'
+```
+
+驗證（出片即成功）：
 
 ```bash
 node ~/worker-comfyui/skills/img2video-comfyui/scripts/generate.mjs \
   --image ~/worker-comfyui/test_resources/images/ComfyUI_00001_.png \
   --width 320 --height 320 --seconds 1.5 --steps 3 --json
+```
+
+也可以先用健康檢查確認映像裡有沒有模型：
+
+```bash
+curl -s "https://api.runpod.ai/v2/goinxymn1p7d1n/runsync" \
+  -H "Authorization: Bearer $RUNPOD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"input":{"health_check":true}}' | jq '.output | {status, model_type, models}'
 ```
 
 ## 快速開始
