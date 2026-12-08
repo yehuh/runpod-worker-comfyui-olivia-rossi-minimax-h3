@@ -6,10 +6,10 @@
   "iconUrl": "https://cpjrphpz3t5wbwfe.public.blob.vercel-storage.com/comfy-ui.png",
   "config": {
     "runsOn": "GPU",
-    "containerDiskInGb": 20,
-    "gpuIds": "ADA_24",
+    "containerDiskInGb": 64,
+    "gpuIds": "BLACKWELL_180,HOPPER_141,BLACKWELL_96",
     "gpuCount": 1,
-    "allowedCudaVersions": ["12.8", "12.9", "13.0", "13.1", "13.2"],
+    "allowedCudaVersions": ["12.8", "12.9", "13.0", "13.1", "13.2", "13.3", "13.4"],
     "env": [
       {
         "key": "COMFY_ORG_API_KEY",

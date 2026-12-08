@@ -71,7 +71,7 @@ Create a serverless template with the image above, then an endpoint with:
 
 | Setting | Value |
 | --- | --- |
-| GPU | NVIDIA B200 180 GB (recommended), H200 or RTX PRO 6000 as fallbacks |
+| GPU | NVIDIA B200 180 GB (recommended), H200 or RTX PRO 6000 as fallbacks — `hub.json` ships `BLACKWELL_180,HOPPER_141,BLACKWELL_96` |
 | Container disk | ≥ 64 GB (`w6a8` image ≈ 40 GB; `bf16` ≈ 63 GB) |
 | Environment (optional) | `COMFY_DISABLE_CUDA_MALLOC=true` (avoids allocator OOMs from the large multi-model graph) |
 | Environment (recommended) | `BUCKET_ENDPOINT_URL`, `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY` (a video does not fit a base64 response well) |
