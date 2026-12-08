@@ -147,7 +147,9 @@ FROM base AS downloader
 
 ARG HUGGINGFACE_ACCESS_TOKEN
 # Set default model type if none is provided
-ARG MODEL_TYPE=flux1-dev-fp8
+# Default to the Minimax H3 Sulphur3 image: RunPod's GitHub/Hub builder does not
+# forward MODEL_TYPE as a build argument, so the default is what gets built.
+ARG MODEL_TYPE=minimax-h3-sulphur3
 
 # Change working directory to ComfyUI
 WORKDIR /comfyui
