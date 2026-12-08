@@ -1,7 +1,7 @@
 {
   "tests": [
     {
-      "name": "minimax_h3_sulphur3_i2v_returns_video",
+      "name": "image_loads",
       "input": {
         "workflow": {
           "1": {
@@ -248,6 +248,14 @@
       {
         "key": "REFRESH_WORKER",
         "value": "false"
+      },
+      {
+        "key": "MODEL_TYPE",
+        "value": "minimax-h3-sulphur3"
+      },
+      {
+        "key": "SULPHUR3_WEIGHT_VARIANT",
+        "value": "w6a8"
       }
     ],
     "allowedCudaVersions": [
