@@ -5,11 +5,11 @@
       "input": {
         "health_check": true
       },
-      "timeout": 180000
+      "timeout": 300000
     }
   ],
   "config": {
-    "gpuTypeId": "NVIDIA B200",
+    "gpuTypeId": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
     "gpuCount": 1,
     "env": [
       {
