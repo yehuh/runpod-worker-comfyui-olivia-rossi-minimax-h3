@@ -226,6 +226,11 @@ def validate_input(job_input):
         except json.JSONDecodeError:
             return None, "Invalid JSON format in input"
 
+    # Lightweight readiness probe: answers from ComfyUI's /system_stats without
+    # queueing a workflow. RunPod's own health checks use this payload shape.
+    if job_input.get("health_check"):
+        return {"health_check": True}, None
+
     # Validate 'workflow' in input. A request may instead name one of the
     # bundled templates; the template is loaded later, once the job runs.
     workflow = job_input.get("workflow")
@@ -1081,6 +1086,16 @@ def handler(job):
 
     job_input = job["input"]
     job_id = job["id"]
+
+    # Readiness probe (see validate_input): report ComfyUI's status instead of
+    # running a workflow. Used by Hub build tests and endpoint health checks.
+    if isinstance(job_input, dict) and job_input.get("health_check"):
+        try:
+            response = requests.get(f"http://{COMFY_HOST}/system_stats", timeout=10)
+            response.raise_for_status()
+            return {"status": "ready", "comfyui": response.json()}
+        except Exception as e:
+            return {"status": "unavailable", "error": str(e)}
 
     # Make sure that the input is valid
     validated_data, error_message = validate_input(job_input)

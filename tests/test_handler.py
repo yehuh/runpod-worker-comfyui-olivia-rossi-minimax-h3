@@ -743,5 +743,31 @@ class TestVideoJobResult(unittest.TestCase):
         self.assertNotIn("images", result["videos"][0])
 
 
+class TestHealthCheck(unittest.TestCase):
+    """A health_check input answers from /system_stats instead of a workflow."""
+
+    def test_validate_input_accepts_health_check(self):
+        validated, error = handler.validate_input({"health_check": True})
+        self.assertIsNone(error)
+        self.assertEqual(validated, {"health_check": True})
+
+    @patch("handler.check_server", return_value=True)
+    @patch("handler.requests.get")
+    def test_handler_reports_comfyui_status(self, mock_get, _check_server):
+        mock_response = _mock_object_info_response({"system": {"os": "posix"}})
+        mock_get.return_value = mock_response
+        result = handler.handler({"id": "job-hc", "input": {"health_check": True}})
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["comfyui"], {"system": {"os": "posix"}})
+        self.assertIn("/system_stats", mock_get.call_args[0][0])
+
+    @patch("handler.check_server", return_value=True)
+    @patch("handler.requests.get")
+    def test_handler_reports_unavailable(self, mock_get, _check_server):
+        mock_get.side_effect = handler.requests.RequestException("boom")
+        result = handler.handler({"id": "job-hc", "input": {"health_check": True}})
+        self.assertEqual(result["status"], "unavailable")
+
+
 if __name__ == "__main__":
     unittest.main()
