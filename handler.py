@@ -1101,9 +1101,18 @@ def handler(job):
         try:
             response = requests.get(f"http://{COMFY_HOST}/system_stats", timeout=30)
             response.raise_for_status()
-            return {"status": "ready", "comfyui": response.json()}
         except Exception as e:
             return {"status": "unavailable", "error": str(e)}
+        # Include the model inventory: the quickest way to see whether a build
+        # baked the expected weights (MODEL_TYPE / weight variant).
+        available = get_available_models()
+        return {
+            "status": "ready",
+            "comfyui": response.json(),
+            "models": available,
+            "model_type": os.environ.get("MODEL_TYPE"),
+            "weight_variant": os.environ.get("SULPHUR3_WEIGHT_VARIANT"),
+        }
 
     # Make sure that the input is valid
     validated_data, error_message = validate_input(job_input)

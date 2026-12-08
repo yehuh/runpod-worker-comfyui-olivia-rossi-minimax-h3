@@ -751,14 +751,16 @@ class TestHealthCheck(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(validated, {"health_check": True})
 
+    @patch("handler.get_available_models", return_value={"vae": ["a.safetensors"]})
     @patch("handler.check_server", return_value=True)
     @patch("handler.requests.get")
-    def test_handler_reports_comfyui_status(self, mock_get, _check_server):
+    def test_handler_reports_comfyui_status(self, mock_get, _check_server, _models):
         mock_response = _mock_object_info_response({"system": {"os": "posix"}})
         mock_get.return_value = mock_response
         result = handler.handler({"id": "job-hc", "input": {"health_check": True}})
         self.assertEqual(result["status"], "ready")
         self.assertEqual(result["comfyui"], {"system": {"os": "posix"}})
+        self.assertEqual(result["models"], {"vae": ["a.safetensors"]})
         self.assertIn("/system_stats", mock_get.call_args[0][0])
 
     @patch("handler.check_server", return_value=True)
