@@ -768,6 +768,13 @@ class TestHealthCheck(unittest.TestCase):
         result = handler.handler({"id": "job-hc", "input": {"health_check": True}})
         self.assertEqual(result["status"], "unavailable")
 
+    @patch("handler.requests.get")
+    @patch("handler.check_server", return_value=False)
+    def test_handler_waits_for_a_booting_comfyui(self, mock_check, mock_get):
+        result = handler.handler({"id": "job-hc", "input": {"health_check": True}})
+        self.assertEqual(result["status"], "unavailable")
+        mock_get.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

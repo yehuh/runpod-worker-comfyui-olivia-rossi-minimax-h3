@@ -1089,9 +1089,17 @@ def handler(job):
 
     # Readiness probe (see validate_input): report ComfyUI's status instead of
     # running a workflow. Used by Hub build tests and endpoint health checks.
+    # ComfyUI needs minutes to boot on a cold worker, so wait the same way a
+    # workflow job does instead of calling it "unavailable" straight away.
     if isinstance(job_input, dict) and job_input.get("health_check"):
+        if not check_server(
+            f"http://{COMFY_HOST}/",
+            COMFY_API_AVAILABLE_MAX_RETRIES,
+            COMFY_API_AVAILABLE_INTERVAL_MS,
+        ):
+            return {"status": "unavailable", "error": "ComfyUI server not reachable"}
         try:
-            response = requests.get(f"http://{COMFY_HOST}/system_stats", timeout=10)
+            response = requests.get(f"http://{COMFY_HOST}/system_stats", timeout=30)
             response.raise_for_status()
             return {"status": "ready", "comfyui": response.json()}
         except Exception as e:
