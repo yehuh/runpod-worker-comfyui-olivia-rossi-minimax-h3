@@ -34,10 +34,15 @@ Endpoint `goinxymn1p7d1n` 目前設定（已透過 RunPod GraphQL API 寫入並�
 
 **要出片，把 template `bdxfkp5x2g` 的 `imageName` 換成自建映像**：
 
+完整步驟（含檢查、push、換 template 映像）見 `docs/minimax-h3.md` 的
+「Step-by-step: building the image yourself」。最短版本：
+
 ```bash
+cd ~/worker-comfyui
+docker login -u <dockerhub-id>
 docker build --platform linux/amd64 \
   --build-arg MODEL_TYPE=minimax-h3-sulphur3 \
-  -t <dockerhub-id>/worker-comfyui-h3:sulphur3 .
+  -t <dockerhub-id>/worker-comfyui-h3:sulphur3 .     # 30–60 分鐘、~70 GB 磁碟
 docker push <dockerhub-id>/worker-comfyui-h3:sulphur3
 ```
 

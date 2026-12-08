@@ -72,6 +72,90 @@ docker build --platform linux/amd64 \
 The image also records the variant in the `SULPHUR3_WEIGHT_VARIANT` environment
 variable so the running worker can report which file it has.
 
+### Step-by-step: building the image yourself
+
+Run this on a Linux x86_64 machine with Docker (your WSL + Docker Desktop host is one —
+see the note at the end), **not** on RunPod's builder.
+
+1. **Get the repo and log in to a registry.** Docker Hub is the simplest; a Pro plan
+   (~$9/mo) allows private repos, the free tier only public ones.
+
+   ```bash
+   cd ~/worker-comfyui            # this repo
+   docker login -u <dockerhub-id> # creates/uses ~/.docker/config.json
+   ```
+
+2. **Build for linux/amd64 with the Sulphur3 model selected.** The model type is what
+   makes the build download the H3 weights; `--platform` is mandatory on ARM hosts and
+   harmless on x86_64.
+
+   ```bash
+   docker build --platform linux/amd64 \
+     --build-arg MODEL_TYPE=minimax-h3-sulphur3 \
+     --build-arg SULPHUR3_WEIGHT_VARIANT=w6a8 \
+     --progress plain \
+     -t <dockerhub-id>/worker-comfyui-h3:sulphur3 .
+   ```
+
+   - Takes **30–60 minutes** (ComfyUI + cu130 torch, then ~40 GB of weights). Docker
+     caches the early layers, so a retry resumes instead of starting over.
+   - `SULPHUR3_WEIGHT_VARIANT` picks the checkpoint (`w6a8` default, `int8`, `bf16`,
+     `w4a8`, `h3tiny-int8`, `h3tiny-w4a8`).
+   - Needs **≥ 70 GB free disk** for the build cache plus the layers, and a machine
+     with a stable connection to huggingface.co.
+   - An HF token is optional (`--build-arg HUGGINGFACE_ACCESS_TOKEN=hf_…`); the model
+     repos used here are public.
+
+3. **Check the result before pushing.**
+
+   ```bash
+   docker run --rm --entrypoint sh <dockerhub-id>/worker-comfyui-h3:sulphur3 -c \
+     "ls -R /comfyui/models | head -40; ls /comfyui/input"
+   ```
+
+   You should see the `Sulphur3_…_w6a8…safetensors` file under `diffusion_models/`,
+   `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` under `text_encoders/`, both VAEs
+   under `vae/`, and `minimax_h3_sulphur3_i2v.json` under `/comfyui/input/`.
+
+4. **Push.**
+
+   ```bash
+   docker push <dockerhub-id>/worker-comfyui-h3:sulphur3
+   ```
+
+5. **Point the RunPod template at it** (needs a management API key; see the
+   `img2video-comfyui` skill for the exact mutation), or edit the template in
+   `Users → Templates` and change *Container Image* to the pushed tag. Keep
+   container disk at 64 GB and the GPU pool at `BLACKWELL_180,HOPPER_141,BLACKWELL_96`.
+
+6. **Verify the weights landed on the worker**, then run a job:
+
+   ```bash
+   curl -s https://api.runpod.ai/v2/<ENDPOINT_ID>/runsync \
+     -H "Authorization: Bearer $RUNPOD_API_KEY" -H "Content-Type: application/json" \
+     -d '{"input":{"health_check":true}}' | jq '.output | {status, model_type, models}'
+   ```
+
+   `models.diffusion_models` should list the Sulphur3 file. A base image instead shows
+   `models: {}` and `vae: ["pixel_space"]`.
+
+**Cheaper alternative:** delete the weight downloads from the Dockerfile and keep only
+the image (≈12 GB, builds in ~10 minutes), then serverless-load the models at runtime
+from a network volume instead (see below).
+
+**Alternative builders:** if you prefer CI, GitHub Actions
+(`docker/bake-action` with the `minimax-h3-sulphur3` target, ~13 GB of free runner disk
+is not enough — use a larger runner or a self-hosted one) has no 30-minute cap.
+
+> [!NOTE]
+> **Windows + WSL2:** `/usr/bin/docker` can be a broken symlink into
+> `/mnt/wsl/docker-desktop/…` while Docker Desktop is stopped, which makes
+> `docker version` fail with *No such file or directory*. Start Docker Desktop, then
+> check with `docker version`. If the WSL integration is off, either enable it in
+> **Docker Desktop → Settings → Resources → WSL integration**, or install the CLI
+> locally: `sudo apt-get install -y docker.io` (the daemon is not needed inside WSL
+> when the Desktop integration is on).
+
 ## Deploy on RunPod
 
 Create a serverless template with the image above, then an endpoint with:
