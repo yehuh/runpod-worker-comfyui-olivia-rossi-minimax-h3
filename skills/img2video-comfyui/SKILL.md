@@ -13,6 +13,33 @@ description: Turn one still image into a short video (with audio) on the RunPod 
 > 別跟 `w59u2a9t5lat41` 搞混：那是參數式 API（吃 `image_url`），這裡是 **ComfyUI workflow API**（吃 `input.workflow`），
 > 兩個格式互不相容。
 
+## ⚠️ 狀態（2026-12-08）：尚未端到端驗證
+
+`goinxymn1p7d1n` 目前還是 **base 版 worker-comfyui 映像**：
+RunPod 的 GitHub build（`Users → Endpoint → Builds`）**不接受 MODEL_TYPE**，
+建出來就是 `runpod/worker-comfyui` 的 base 映像（只有 `pixel_space` 這種示範 VAE，
+沒有 Sulphur3 權重、沒有 Qwen3-VL 文字編碼器）。送 i2v workflow 會在 pre-flight 就被擋：
+
+```
+'Sulphur3_..._pruned_w6a8_g32.safetensors' not found in diffusion_models
+'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' not found in text_encoders
+```
+
+**這個 skill 的腳本格式正確（實測可以送出 job、被 endpoint 接受），但要在有權重的映像上才會出片。**
+可行路徑（任一）：
+
+1. **本機 build + 推 registry**：`docker build --platform linux/amd64 --build-arg MODEL_TYPE=minimax-h3-sulphur3 -t <registry>/worker-comfyui:h3-sulphur3 .`，template 指向這個 image（見 `docs/minimax-h3.md`）。
+2. **改 endpoint 的 GitHub build**：在 RunPod 的 GitHub 設定裡把 build 改成讀 repo 的 `docker-bake.hcl` / 指定 `--build-arg`（需確認 RunPod 是否支援）。
+3. **base 映像 + 網路磁碟**：掛 `/runpod-volume`，把 4 個檔案放進 `unet/`、`clip/`、`vae/`；但仍缺 `w6a8` 需要的 ComfyUI ≥ 0.45 與 cu130 torch，速度會很差。
+
+驗證指令（出片即成功）：
+
+```bash
+node ~/worker-comfyui/skills/img2video-comfyui/scripts/generate.mjs \
+  --image ~/worker-comfyui/test_resources/images/ComfyUI_00001_.png \
+  --width 320 --height 320 --seconds 1.5 --steps 3 --json
+```
+
 ## 快速開始
 
 ```bash
