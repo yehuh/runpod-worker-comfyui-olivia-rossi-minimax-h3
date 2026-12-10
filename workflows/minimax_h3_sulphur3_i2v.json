@@ -10,7 +10,7 @@
     }
   },
   "2": {
-    "class_type": "ModelSamplingMiniMaxH3",
+    "class_type": "MiniMaxH3SigmaShift",
     "inputs": {
       "model": [
         "1",

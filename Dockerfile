@@ -98,6 +98,10 @@ RUN if [ "$ENABLE_PYTORCH_UPGRADE" = "true" ]; then \
 # matching torchvision/torch pair does not exist for.
 ARG BASE_TORCH_PACKAGES=torch==2.11.0\ torchvision==0.26.0\ torchaudio==2.11.0
 ARG BASE_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+# uv's 30s default HTTP timeout is too short for the multi-hundred-MB nvidia-*
+# CUDA wheels; a timeout mid-extraction fails the whole build.
+ENV UV_HTTP_TIMEOUT=600
+
 RUN uv pip install ${BASE_TORCH_PACKAGES} \
       --index-url ${BASE_TORCH_INDEX_URL} \
     && uv pip install -r /comfyui/requirements.txt \
@@ -206,9 +210,14 @@ RUN if [ "$MODEL_TYPE" = "z-image-turbo" ]; then \
 #   h3tiny-int8  16.0 GiB  17B-style depth-pruned (42 blocks), int8_convrot
 #   h3tiny-w4a8  10.1 GiB  17B-style depth-pruned (42 blocks), asym_w4a8_int8
 ARG SULPHUR3_WEIGHT_VARIANT=w6a8
-ENV SULPHUR3_WEIGHT_VARIANT=${SULPHUR3_WEIGHT_VARIANT}
 
-RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
+# Weights normally get baked in. Set SKIP_MODEL_DOWNLOAD=true when they live on
+# a network volume instead: the worker still identifies as
+# MODEL_TYPE=minimax-h3-sulphur3 (health_check and the pre-flight rely on that),
+# but the ~35 GB copy stays out of the image.
+ARG SKIP_MODEL_DOWNLOAD=false
+
+RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ] && [ "$SKIP_MODEL_DOWNLOAD" != "true" ]; then \
       set -eu; \
       : "${HUGGINGFACE_ACCESS_TOKEN:=}"; \
       case "${SULPHUR3_WEIGHT_VARIANT}" in \
@@ -231,18 +240,43 @@ RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
 
 # Copy the deployable MiniMax H3 API-format workflow into ComfyUI's input dir so
 # it can be sent by name via the request's input.workflow_template. The bundle
-# lives in the NZ-only stage below so it cannot clash with the image's own
+# lives in this side stage so it cannot clash with the image's own
 # `pip`-installed `workflows` package (a same-named directory at / picks that
 # up when / is on sys.path, e.g. `python /handler.py`).
+#
+# MODEL_TYPE must be re-declared here: a FROM-inherited stage does not see the
+# parent's build args, so without this the `if` is always false and no workflow
+# is ever copied. The final stage must also COPY the result in — a side stage's
+# filesystem is discarded unless it is referenced.
 FROM base AS workflow_bundle
+
+ARG MODEL_TYPE=minimax-h3-sulphur3
+
 COPY workflows /comfyui-input
 
-RUN if [ "$MODEL_TYPE" = "minimax-h3-sulphur3" ]; then \
-      mkdir -p input && cp /comfyui-input/*.json input/; \
-    fi
+# Not gated on the weights: with MODEL_TYPE=base the H3 weights come from a
+# network volume, but the workflow must still ship in the image so requests can
+# name it via input.workflow_template.
+RUN mkdir -p /comfyui/input && cp /comfyui-input/*.json /comfyui/input/
 
 # Stage 3: Final image
 FROM base AS final
 
 # Copy models from stage 2 to the final image
 COPY --from=downloader /comfyui/models /comfyui/models
+
+# Copy the API-format workflows so input.workflow_template can name them.
+COPY --from=workflow_bundle /comfyui/input/ /comfyui/input/
+
+# Record which Sulphur3 checkpoint was baked in so the running worker can
+# report it (health_check). This has to live in the final stage: the last stage
+# wins, and base/downloader are only intermediate. It is declared here rather
+# than in base so changing the variant does not invalidate the downloader
+# layer set (base feeds both downloader and final).
+ARG SULPHUR3_WEIGHT_VARIANT=w6a8
+ENV SULPHUR3_WEIGHT_VARIANT=${SULPHUR3_WEIGHT_VARIANT}
+# health_check reports MODEL_TYPE, so the running image has to carry it. The
+# build arg only reaches the stages that declare it; re-declared here to land in
+# the image's environment.
+ARG MODEL_TYPE=minimax-h3-sulphur3
+ENV MODEL_TYPE=${MODEL_TYPE}

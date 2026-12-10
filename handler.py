@@ -1092,6 +1092,10 @@ def handler(job):
     # ComfyUI needs minutes to boot on a cold worker, so wait the same way a
     # workflow job does instead of calling it "unavailable" straight away.
     if isinstance(job_input, dict) and job_input.get("health_check"):
+        # Temporary: a worker that dies before ComfyUI is reachable leaves the
+        # client with a bare "job FAILED"; tag the wait so the boot log says
+        # which stage it reached.
+        print("worker-comfyui - health_check: waiting for ComfyUI", flush=True)
         if not check_server(
             f"http://{COMFY_HOST}/",
             COMFY_API_AVAILABLE_MAX_RETRIES,
